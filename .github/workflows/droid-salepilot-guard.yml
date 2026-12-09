@@ -1,0 +1,67 @@
+name: Droid SalePilot PR & Nightly Audit
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  droid-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SalePilot_Agent
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Droid CLI
+        run: |
+          curl -fsSL https://app.factory.ai/cli | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Configure OpenRouter Free BYOK
+        run: |
+          mkdir -p "$HOME/.factory"
+          cat << 'EOF' > "$HOME/.factory/settings.json"
+          {
+            "cloudSessionSync": false,
+            "customModels": [
+              {
+                "id": "custom:openrouter-free",
+                "model": "openrouter/free",
+                "displayName": "OpenRouter Free",
+                "baseUrl": "https://openrouter.ai/api/v1",
+                "apiKey": "${OPENROUTER_API_KEY}",
+                "provider": "generic-chat-completion-api"
+              }
+            ]
+          }
+          EOF
+
+      - name: Droid PR Review
+        if: github.event_name == 'pull_request'
+        env:
+          FACTORY_API_KEY: EMPTY
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          droid exec -m custom:openrouter-free "Review the git diff against $BASE_SHA in SalePilot_Agent against AGENTS.md and evaluator-rubric.md. Return concise Markdown bullet points." > review.md
+          cat review.md >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR_NUMBER" --body-file review.md
+
+      - name: Droid Nightly Naughty-or-Nice Sweep
+        if: github.event_name != 'pull_request'
+        env:
+          FACTORY_API_KEY: EMPTY
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          droid exec -m custom:openrouter-free "Audit SalePilot_Agent: inspect feature_list.json, clean-state-checklist.md, the last 10 commits, and scan backend/, frontend/, and mcp/ for TODO/FIXME comments or docs drift against README.md. Output a concise festive Naughty-or-Nice Markdown report citing exact file paths." > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
